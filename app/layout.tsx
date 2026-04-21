@@ -15,8 +15,8 @@ const displayFont = Sora({
 });
 
 export const metadata: Metadata = {
-  title: "Grok Frontend Console",
-  description: "Chat, image, and video frontend for Grok2API."
+  title: "Grok2API 多模态工作台",
+  description: "一个用于对话、图像和视频能力调试的统一入口。"
 };
 
 export default function RootLayout({

@@ -54,6 +54,43 @@ type ImagePreview = {
   kind: "proxy-url" | "b64";
 };
 
+function normalizeApiError(path: string, message: string): string {
+  const text = message.toLowerCase();
+  const isBadGateway = text.includes("bad gateway") || text.includes("502");
+
+  if (!isBadGateway) {
+    return message;
+  }
+
+  if (path.startsWith("/api/images/")) {
+    return "图像请求被网关拦截或内容过滤，请调整提示词后重试。";
+  }
+
+  if (path.startsWith("/api/videos")) {
+    return "视频请求被网关拦截或内容过滤，请调整提示词或参考图后重试。";
+  }
+
+  return "服务网关暂时不可用，请稍后重试。";
+}
+
+async function toEditImageFile(src: string): Promise<File> {
+  const response = await fetch(src);
+  if (!response.ok) {
+    throw new Error("无法读取返回图像，请先下载后再上传。");
+  }
+
+  const blob = await response.blob();
+  const extension = blob.type.includes("png")
+    ? "png"
+    : blob.type.includes("jpeg")
+      ? "jpg"
+      : "bin";
+
+  return new File([blob], `image-edit-source.${extension}`, {
+    type: blob.type || "application/octet-stream"
+  });
+}
+
 function createId(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
     return crypto.randomUUID();
@@ -120,11 +157,24 @@ function mapVideoStatus(status: string): {
 
 async function apiRequest<T>(path: string, init: RequestInit): Promise<T> {
   const response = await fetch(path, init);
-  const json = (await response.json()) as T & { error?: string };
+  let json: (T & { error?: string }) | null = null;
+
+  try {
+    json = (await response.json()) as T & { error?: string };
+  } catch {
+    json = null;
+  }
 
   if (!response.ok) {
-    const message = json.error ?? `Request failed: ${response.status}`;
-    throw new Error(message);
+    const message =
+      json?.error && typeof json.error === "string"
+        ? json.error
+        : `Request failed: ${response.status}`;
+    throw new Error(normalizeApiError(path, message));
+  }
+
+  if (!json) {
+    throw new Error("响应解析失败，请稍后重试。");
   }
 
   return json;
@@ -153,6 +203,7 @@ export function Workspace(): JSX.Element {
   const [imageSize, setImageSize] = useState("1024x1024");
   const [imageCount, setImageCount] = useState(1);
   const [imageFile, setImageFile] = useState<File | null>(null);
+  const [imageEditSource, setImageEditSource] = useState<ImagePreview | null>(null);
   const [imageLoading, setImageLoading] = useState(false);
   const [imagePreviews, setImagePreviews] = useState<ImagePreview[]>([]);
   const [imageRaw, setImageRaw] = useState<unknown>(null);
@@ -430,7 +481,7 @@ export function Workspace(): JSX.Element {
     setImageLoading(true);
     setImagePreviews([]);
     setImageRaw(null);
-    setImageStatusText("任务已提交，等待图像结果");
+    setImageStatusText("图像任务已提交，正在生成");
     setImageProgress(35);
 
     try {
@@ -449,8 +500,14 @@ export function Workspace(): JSX.Element {
         setImageRaw(data.raw);
         setImagePreviews(toImagePreviews(data.items));
       } else {
-        if (!imageFile) {
-          throw new Error("Please select an image for editing.");
+        let sourceImage = imageFile;
+
+        if (!sourceImage && imageEditSource) {
+          sourceImage = await toEditImageFile(imageEditSource.src);
+        }
+
+        if (!sourceImage) {
+          throw new Error("请先上传参考图，或在下方结果中选择“继续编辑这张图”。");
         }
 
         const formData = new FormData();
@@ -459,7 +516,7 @@ export function Workspace(): JSX.Element {
         formData.set("n", String(Math.min(imageCount, 2)));
         formData.set("size", "1024x1024");
         formData.set("response_format", "b64_json");
-        formData.append("image[]", imageFile);
+        formData.append("image[]", sourceImage);
 
         const data = await apiRequest<ImageResponse>("/api/images/edits", {
           method: "POST",
@@ -469,10 +526,10 @@ export function Workspace(): JSX.Element {
         setImagePreviews(toImagePreviews(data.items));
       }
 
-      setImageStatusText("图像生成完成");
+      setImageStatusText(imageMode === "generate" ? "图像生成完成" : "图像编辑完成");
       setImageProgress(100);
     } catch (error) {
-      setImageError(error instanceof Error ? error.message : "Image request failed.");
+      setImageError(error instanceof Error ? error.message : "图像请求失败，请稍后重试。");
       setImageStatusText("图像任务失败");
       setImageProgress(100);
     } finally {
@@ -511,7 +568,7 @@ export function Workspace(): JSX.Element {
       });
 
       if (!created.videoId) {
-        throw new Error("Backend did not return a video ID.");
+        throw new Error("服务端未返回视频任务 ID，请重试。");
       }
 
       setVideoTaskId(created.videoId);
@@ -522,7 +579,7 @@ export function Workspace(): JSX.Element {
       setVideoStatusText(mapped.text);
       setVideoProgress(mapped.progress);
     } catch (error) {
-      setVideoError(error instanceof Error ? error.message : "Video task failed.");
+      setVideoError(error instanceof Error ? error.message : "视频请求失败，请稍后重试。");
       setVideoFailed(true);
       setVideoStatusText("视频任务创建失败");
       setVideoProgress(100);
@@ -535,15 +592,15 @@ export function Workspace(): JSX.Element {
     <main className="workspace-shell">
       <header className="topbar">
         <div>
-          <p className="eyebrow">Secure Console</p>
-          <h1>Grok2API Frontend</h1>
+          <p className="eyebrow">Grok2API 控制台</p>
+          <h1>多模态调试工作台</h1>
         </div>
         <button className="ghost-btn" onClick={handleLogout} type="button">
-          退出登录
+          安全退出
         </button>
       </header>
 
-      {modelsLoading ? <p className="status-text">正在加载模型列表...</p> : null}
+      {modelsLoading ? <p className="status-text">正在加载可用模型...</p> : null}
       {modelsError ? <p className="error-text">{modelsError}</p> : null}
 
       <nav className="tabs" aria-label="功能页签">
@@ -552,28 +609,28 @@ export function Workspace(): JSX.Element {
           onClick={() => setTab("chat")}
           type="button"
         >
-          对话
+          对话测试
         </button>
         <button
           className={tab === "image" ? "tab active" : "tab"}
           onClick={() => setTab("image")}
           type="button"
         >
-          图像
+          图像生成
         </button>
         <button
           className={tab === "video" ? "tab active" : "tab"}
           onClick={() => setTab("video")}
           type="button"
         >
-          视频
+          视频生成
         </button>
       </nav>
 
       {tab === "chat" ? (
         <section className="panel">
           <div className="panel-head">
-            <h2>Chat Completions (Streaming)</h2>
+            <h2>对话生成（流式）</h2>
             <label className="field">
               模型
               <select
@@ -593,7 +650,7 @@ export function Workspace(): JSX.Element {
           <div ref={chatLogRef} className="chat-log">
             {chatMessages.length === 0 ? (
               <p className="status-text">
-                还没有消息。发送后会通过流式接口逐段输出。
+                暂无消息，发送后将按流式分段返回。
               </p>
             ) : null}
             {chatMessages.map((message) => (
@@ -618,17 +675,17 @@ export function Workspace(): JSX.Element {
             <textarea
               value={chatInput}
               onChange={(event) => setChatInput(event.target.value)}
-              placeholder="输入对话内容，支持多轮上下文"
+              placeholder="输入问题或指令，支持多轮上下文"
               rows={4}
               required
             />
             <button disabled={chatSending} type="submit">
-              {chatSending ? "流式生成中..." : "发送"}
+              {chatSending ? "生成中..." : "发送消息"}
             </button>
           </form>
 
           <details className="raw-panel">
-            <summary>查看原始响应</summary>
+            <summary>查看调试原始响应</summary>
             <pre className="raw-scroll">{JSON.stringify(chatRaw, null, 2)}</pre>
           </details>
         </section>
@@ -637,7 +694,7 @@ export function Workspace(): JSX.Element {
       {tab === "image" ? (
         <section className="panel">
           <div className="panel-head">
-            <h2>Images API</h2>
+            <h2>图像生成与编辑</h2>
             <div className="segmented">
               <button
                 className={imageMode === "generate" ? "mini active" : "mini"}
@@ -668,7 +725,7 @@ export function Workspace(): JSX.Element {
 
           <form className="grid-form" onSubmit={handleImageSubmit}>
             <label className="field">
-              提示词
+              输入提示词
               <textarea
                 value={imagePrompt}
                 onChange={(event) => setImagePrompt(event.target.value)}
@@ -728,12 +785,18 @@ export function Workspace(): JSX.Element {
                 <input
                   type="file"
                   accept="image/*"
-                  onChange={(event) =>
-                    setImageFile(event.target.files?.[0] ?? null)
-                  }
-                  required
+                  onChange={(event) => {
+                    setImageFile(event.target.files?.[0] ?? null);
+                    setImageEditSource(null);
+                  }}
+                  required={!imageEditSource}
                 />
               </label>
+            ) : null}
+            {imageMode === "edit" && imageEditSource ? (
+              <p className="status-text">
+                当前继续编辑来源：最近结果图（{imageEditSource.kind === "b64" ? "b64" : "URL"}）
+              </p>
             ) : null}
             <button disabled={imageLoading} type="submit">
               {imageLoading
@@ -742,7 +805,7 @@ export function Workspace(): JSX.Element {
                   : "编辑中..."
                 : imageMode === "generate"
                   ? "生成图像"
-                  : "编辑图像"}
+                  : "提交编辑"}
             </button>
           </form>
 
@@ -755,6 +818,19 @@ export function Workspace(): JSX.Element {
                 <p className="status-text">
                   {item.kind === "b64" ? "来源: b64_json" : "来源: URL 代理"}
                 </p>
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  onClick={() => {
+                    setImageMode("edit");
+                    setImageEditSource(item);
+                    setImageFile(null);
+                    setImageError(null);
+                    setImageStatusText("已选中结果图，可直接继续编辑");
+                  }}
+                >
+                  继续编辑这张图
+                </button>
                 <a href={item.src} target="_blank" rel="noreferrer">
                   新窗口打开
                 </a>
@@ -763,7 +839,7 @@ export function Workspace(): JSX.Element {
           </div>
 
           <details className="raw-panel">
-            <summary>查看原始响应</summary>
+            <summary>查看调试原始响应</summary>
             <pre className="raw-scroll">{JSON.stringify(imageRaw, null, 2)}</pre>
           </details>
         </section>
@@ -772,8 +848,8 @@ export function Workspace(): JSX.Element {
       {tab === "video" ? (
         <section className="panel">
           <div className="panel-head">
-            <h2>Videos API</h2>
-            <p className="status-text">创建后自动轮询任务状态并在完成后播放。</p>
+            <h2>视频生成任务</h2>
+            <p className="status-text">提交后会自动轮询状态，并在完成后直接播放。</p>
           </div>
 
           <div className="progress-box" aria-live="polite">
@@ -788,7 +864,7 @@ export function Workspace(): JSX.Element {
 
           <form className="grid-form" onSubmit={handleVideoSubmit}>
             <label className="field">
-              提示词
+              输入提示词
               <textarea
                 value={videoPrompt}
                 onChange={(event) => setVideoPrompt(event.target.value)}
@@ -871,7 +947,7 @@ export function Workspace(): JSX.Element {
               />
             </label>
             <button disabled={videoLoading} type="submit">
-              {videoLoading ? "创建任务中..." : "生成视频"}
+              {videoLoading ? "创建中..." : "提交视频任务"}
             </button>
           </form>
 
@@ -891,7 +967,7 @@ export function Workspace(): JSX.Element {
           ) : null}
 
           <details className="raw-panel">
-            <summary>查看原始响应</summary>
+            <summary>查看调试原始响应</summary>
             <pre className="raw-scroll">{JSON.stringify(videoRaw, null, 2)}</pre>
           </details>
         </section>

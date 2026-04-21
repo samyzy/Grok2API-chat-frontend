@@ -23,7 +23,11 @@ export function LoginForm(): JSX.Element {
       const data = (await response.json()) as { error?: string };
 
       if (!response.ok) {
-        setError(data.error ?? "登录失败。");
+        if (response.status === 401) {
+          setError("密码不正确，请重试。");
+        } else {
+          setError(data.error ?? "登录失败，请稍后重试。");
+        }
         return;
       }
 
@@ -38,7 +42,7 @@ export function LoginForm(): JSX.Element {
 
   return (
     <form className="auth-form" onSubmit={handleSubmit}>
-      <label htmlFor="password">访问密码</label>
+      <label htmlFor="password">请输入访问密码</label>
       <input
         id="password"
         name="password"
@@ -47,11 +51,11 @@ export function LoginForm(): JSX.Element {
         required
         value={password}
         onChange={(event) => setPassword(event.target.value)}
-        placeholder="输入 APP_LOGIN_PASSWORD"
+        placeholder="输入已配置的 APP_LOGIN_PASSWORD"
       />
       {error ? <p className="error-text">{error}</p> : null}
       <button disabled={pending} type="submit">
-        {pending ? "登录中..." : "登录"}
+        {pending ? "登录验证中..." : "进入工作台"}
       </button>
     </form>
   );

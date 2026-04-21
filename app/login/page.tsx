@@ -10,10 +10,10 @@ export default function LoginPage(): JSX.Element {
   return (
     <main className="auth-shell">
       <section className="auth-panel">
-        <p className="eyebrow">Grok Frontend</p>
-        <h1>登录后使用全部能力</h1>
+        <p className="eyebrow">Grok2API 访问入口</p>
+        <h1>登录后开始多模态调试</h1>
         <p className="auth-copy">
-          统一入口包含对话、图像生成/编辑、视频生成与任务轮询。请输入环境变量配置的访问密码。
+          这里可以统一测试对话、图像生成/编辑和视频任务。请输入已配置的访问密码继续。
         </p>
         <LoginForm />
       </section>
