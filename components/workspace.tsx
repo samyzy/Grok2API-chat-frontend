@@ -54,6 +54,95 @@ type ImagePreview = {
   kind: "proxy-url" | "b64";
 };
 
+type PickerOption = {
+  value: string;
+  label: string;
+};
+
+type ModelPickerProps = {
+  value: string;
+  options: PickerOption[];
+  onChange: (next: string) => void;
+  disabled?: boolean;
+};
+
+function ModelPicker({
+  value,
+  options,
+  onChange,
+  disabled = false
+}: ModelPickerProps): JSX.Element {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const actualDisabled = disabled || options.length === 0;
+  const selectedLabel =
+    options.find((option) => option.value === value)?.label ?? value;
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+
+    function handleClickOutside(event: MouseEvent): void {
+      if (!wrapRef.current?.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    }
+
+    function handleEscape(event: KeyboardEvent): void {
+      if (event.key === "Escape") {
+        setOpen(false);
+      }
+    }
+
+    document.addEventListener("mousedown", handleClickOutside);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, [open]);
+
+  return (
+    <div className={`model-picker ${open ? "open" : ""}`} ref={wrapRef}>
+      <button
+        type="button"
+        className="model-picker-trigger"
+        onClick={() => setOpen((current) => !current)}
+        aria-expanded={open}
+        aria-haspopup="listbox"
+        disabled={actualDisabled}
+      >
+        <span className="model-picker-value">
+          {options.length > 0 ? selectedLabel : "暂无可用选项"}
+        </span>
+        <span className="model-picker-caret" aria-hidden />
+      </button>
+
+      {open && options.length > 0 ? (
+        <div className="model-picker-menu" role="listbox">
+          {options.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              className={
+                option.value === value ? "model-picker-option active" : "model-picker-option"
+              }
+              aria-selected={option.value === value}
+              onClick={() => {
+                onChange(option.value);
+                setOpen(false);
+              }}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function normalizeApiError(path: string, message: string): string {
   const text = message.toLowerCase();
   const isBadGateway = text.includes("bad gateway") || text.includes("502");
@@ -111,6 +200,10 @@ function readStreamDataLine(block: string): string | null {
     return null;
   }
   return line.slice(5).trim();
+}
+
+function toPickerOptions(values: string[]): PickerOption[] {
+  return values.map((value) => ({ value, label: value }));
 }
 
 function toImagePreviews(
@@ -203,6 +296,7 @@ export function Workspace(): JSX.Element {
   const [imageSize, setImageSize] = useState("1024x1024");
   const [imageCount, setImageCount] = useState(1);
   const [imageFile, setImageFile] = useState<File | null>(null);
+  const [imageFileInputKey, setImageFileInputKey] = useState(0);
   const [imageEditSource, setImageEditSource] = useState<ImagePreview | null>(null);
   const [imageLoading, setImageLoading] = useState(false);
   const [imagePreviews, setImagePreviews] = useState<ImagePreview[]>([]);
@@ -227,6 +321,42 @@ export function Workspace(): JSX.Element {
   const [videoError, setVideoError] = useState<string | null>(null);
   const [videoStatusText, setVideoStatusText] = useState("等待创建视频任务");
   const [videoProgress, setVideoProgress] = useState(0);
+
+  const imageSizeOptions: PickerOption[] = [
+    { value: "1024x1024", label: "1024x1024" },
+    { value: "1280x720", label: "1280x720" },
+    { value: "720x1280", label: "720x1280" },
+    { value: "1792x1024", label: "1792x1024" },
+    { value: "1024x1792", label: "1024x1792" }
+  ];
+
+  const videoSecondsOptions: PickerOption[] = [
+    { value: "6", label: "6 秒" },
+    { value: "10", label: "10 秒" },
+    { value: "12", label: "12 秒" },
+    { value: "16", label: "16 秒" },
+    { value: "20", label: "20 秒" }
+  ];
+
+  const videoSizeOptions: PickerOption[] = [
+    { value: "720x1280", label: "720x1280" },
+    { value: "1280x720", label: "1280x720" },
+    { value: "1024x1024", label: "1024x1024" },
+    { value: "1024x1792", label: "1024x1792" },
+    { value: "1792x1024", label: "1792x1024" }
+  ];
+
+  const videoResolutionOptions: PickerOption[] = [
+    { value: "480p", label: "480p" },
+    { value: "720p", label: "720p" }
+  ];
+
+  const videoPresetOptions: PickerOption[] = [
+    { value: "fun", label: "fun" },
+    { value: "normal", label: "normal" },
+    { value: "spicy", label: "spicy" },
+    { value: "custom", label: "custom" }
+  ];
 
   const chatModelOptions = useMemo(
     () =>
@@ -633,17 +763,11 @@ export function Workspace(): JSX.Element {
             <h2>对话生成（流式）</h2>
             <label className="field">
               模型
-              <select
-                className="pretty-select"
+              <ModelPicker
                 value={chatModel}
-                onChange={(event) => setChatModel(event.target.value)}
-              >
-                {chatModelOptions.map((model) => (
-                  <option key={model} value={model}>
-                    {model}
-                  </option>
-                ))}
-              </select>
+                options={toPickerOptions(chatModelOptions)}
+                onChange={setChatModel}
+              />
             </label>
           </div>
 
@@ -735,24 +859,17 @@ export function Workspace(): JSX.Element {
             </label>
             <label className="field">
               模型
-              <select
-                className="pretty-select"
+              <ModelPicker
                 value={imageMode === "generate" ? imageModel : imageEditModel}
-                onChange={(event) =>
+                options={toPickerOptions(
+                  imageMode === "generate" ? imageModelOptions : imageEditModelOptions
+                )}
+                onChange={(value) =>
                   imageMode === "generate"
-                    ? setImageModel(event.target.value)
-                    : setImageEditModel(event.target.value)
+                    ? setImageModel(value)
+                    : setImageEditModel(value)
                 }
-              >
-                {(imageMode === "generate"
-                  ? imageModelOptions
-                  : imageEditModelOptions
-                ).map((model) => (
-                  <option key={model} value={model}>
-                    {model}
-                  </option>
-                ))}
-              </select>
+              />
             </label>
             <label className="field">
               数量
@@ -766,23 +883,18 @@ export function Workspace(): JSX.Element {
             </label>
             <label className="field">
               尺寸
-              <select
-                className="pretty-select"
+              <ModelPicker
                 value={imageSize}
-                onChange={(event) => setImageSize(event.target.value)}
+                options={imageSizeOptions}
+                onChange={setImageSize}
                 disabled={imageMode === "edit"}
-              >
-                <option value="1024x1024">1024x1024</option>
-                <option value="1280x720">1280x720</option>
-                <option value="720x1280">720x1280</option>
-                <option value="1792x1024">1792x1024</option>
-                <option value="1024x1792">1024x1792</option>
-              </select>
+              />
             </label>
             {imageMode === "edit" ? (
               <label className="field">
                 参考图
                 <input
+                  key={imageFileInputKey}
                   type="file"
                   accept="image/*"
                   onChange={(event) => {
@@ -793,9 +905,14 @@ export function Workspace(): JSX.Element {
                 />
               </label>
             ) : null}
-            {imageMode === "edit" && imageEditSource ? (
+            {imageMode === "edit" && imageFile ? (
               <p className="status-text">
-                当前继续编辑来源：最近结果图（{imageEditSource.kind === "b64" ? "b64" : "URL"}）
+                当前编辑来源：已上传文件（优先） - {imageFile.name}
+              </p>
+            ) : null}
+            {imageMode === "edit" && !imageFile && imageEditSource ? (
+              <p className="status-text">
+                当前编辑来源：返回结果图（{imageEditSource.kind === "b64" ? "b64" : "URL"}）
               </p>
             ) : null}
             <button disabled={imageLoading} type="submit">
@@ -818,18 +935,34 @@ export function Workspace(): JSX.Element {
                 <p className="status-text">
                   {item.kind === "b64" ? "来源: b64_json" : "来源: URL 代理"}
                 </p>
+                {imageMode === "edit" ? (
+                  <p className="status-text">提示：上传文件优先级高于返回图选择。</p>
+                ) : null}
                 <button
                   type="button"
-                  className="ghost-btn"
+                  className={
+                    imageEditSource?.id === item.id
+                      ? "ghost-btn active-source-btn"
+                      : "ghost-btn"
+                  }
                   onClick={() => {
+                    const selected = imageEditSource?.id === item.id;
                     setImageMode("edit");
+                    setImageError(null);
+
+                    if (selected) {
+                      setImageEditSource(null);
+                      setImageStatusText("已取消返回图继续编辑");
+                      return;
+                    }
+
                     setImageEditSource(item);
                     setImageFile(null);
-                    setImageError(null);
-                    setImageStatusText("已选中结果图，可直接继续编辑");
+                    setImageFileInputKey((current) => current + 1);
+                    setImageStatusText("已选中返回图，可继续编辑");
                   }}
                 >
-                  继续编辑这张图
+                  {imageEditSource?.id === item.id ? "取消继续编辑" : "选中继续编辑"}
                 </button>
                 <a href={item.src} target="_blank" rel="noreferrer">
                   新窗口打开
@@ -874,69 +1007,43 @@ export function Workspace(): JSX.Element {
             </label>
             <label className="field">
               模型
-              <select
-                className="pretty-select"
+              <ModelPicker
                 value={videoModel}
-                onChange={(event) => setVideoModel(event.target.value)}
-              >
-                {videoModelOptions.map((model) => (
-                  <option key={model} value={model}>
-                    {model}
-                  </option>
-                ))}
-              </select>
+                options={toPickerOptions(videoModelOptions)}
+                onChange={setVideoModel}
+              />
             </label>
             <label className="field">
               时长
-              <select
-                className="pretty-select"
+              <ModelPicker
                 value={videoSeconds}
-                onChange={(event) => setVideoSeconds(event.target.value)}
-              >
-                <option value="6">6 秒</option>
-                <option value="10">10 秒</option>
-                <option value="12">12 秒</option>
-                <option value="16">16 秒</option>
-                <option value="20">20 秒</option>
-              </select>
+                options={videoSecondsOptions}
+                onChange={setVideoSeconds}
+              />
             </label>
             <label className="field">
               尺寸
-              <select
-                className="pretty-select"
+              <ModelPicker
                 value={videoSize}
-                onChange={(event) => setVideoSize(event.target.value)}
-              >
-                <option value="720x1280">720x1280</option>
-                <option value="1280x720">1280x720</option>
-                <option value="1024x1024">1024x1024</option>
-                <option value="1024x1792">1024x1792</option>
-                <option value="1792x1024">1792x1024</option>
-              </select>
+                options={videoSizeOptions}
+                onChange={setVideoSize}
+              />
             </label>
             <label className="field">
               分辨率
-              <select
-                className="pretty-select"
+              <ModelPicker
                 value={videoResolution}
-                onChange={(event) => setVideoResolution(event.target.value)}
-              >
-                <option value="480p">480p</option>
-                <option value="720p">720p</option>
-              </select>
+                options={videoResolutionOptions}
+                onChange={setVideoResolution}
+              />
             </label>
             <label className="field">
               预设
-              <select
-                className="pretty-select"
+              <ModelPicker
                 value={videoPreset}
-                onChange={(event) => setVideoPreset(event.target.value)}
-              >
-                <option value="fun">fun</option>
-                <option value="normal">normal</option>
-                <option value="spicy">spicy</option>
-                <option value="custom">custom</option>
-              </select>
+                options={videoPresetOptions}
+                onChange={setVideoPreset}
+              />
             </label>
             <label className="field">
               参考图（可选）
