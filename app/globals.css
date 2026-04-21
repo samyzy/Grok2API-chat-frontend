@@ -467,15 +467,27 @@ button:disabled {
 }
 
 .media-card img {
-  width: 100%;
-  aspect-ratio: 1 / 1;
-  object-fit: cover;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: min(42vh, 360px);
+  object-fit: contain;
+  aspect-ratio: auto;
+  display: block;
+  margin-inline: auto;
   border-radius: var(--radius-sm);
   border: 1px solid var(--line);
+  background: color-mix(in oklch, var(--surface) 92%, white 8%);
 }
 
 .zoomable-image {
   cursor: zoom-in;
+}
+
+.media-card img.medium-zoom-image--opened {
+  max-height: none;
+  border: 0;
+  background: transparent;
 }
 
 .media-card a {
