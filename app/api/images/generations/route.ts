@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { backendFetch, parseJsonResponse } from "@/lib/backend";
-import { extractImageUrls } from "@/lib/normalize";
+import { extractImageAssets } from "@/lib/normalize";
 import { requireApiAuth } from "@/lib/request-auth";
 
 type ImageGenerationBody = {
@@ -54,7 +54,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     }
 
     return NextResponse.json({
-      urls: extractImageUrls(parsed.body),
+      items: extractImageAssets(parsed.body),
       raw: parsed.body
     });
   } catch (error) {

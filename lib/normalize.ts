@@ -41,6 +41,36 @@ function normalizeContentItem(item: unknown): string {
   return "";
 }
 
+function normalizeDeltaContent(content: unknown): string {
+  if (typeof content === "string") {
+    return content;
+  }
+
+  if (!Array.isArray(content)) {
+    return "";
+  }
+
+  return content
+    .map((item) => {
+      const record = asRecord(item);
+      if (!record) {
+        return "";
+      }
+
+      if (typeof record.text === "string") {
+        return record.text;
+      }
+
+      if (typeof record.content === "string") {
+        return record.content;
+      }
+
+      return "";
+    })
+    .filter(Boolean)
+    .join("");
+}
+
 export function extractAssistantText(payload: unknown): string {
   const root = asRecord(payload);
   const choices = root?.choices;
@@ -64,21 +94,43 @@ export function extractAssistantText(payload: unknown): string {
   return "";
 }
 
-export function extractImageUrls(payload: unknown): string[] {
+export function extractAssistantDelta(payload: unknown): string {
+  const root = asRecord(payload);
+  const choices = root?.choices;
+  if (!Array.isArray(choices) || choices.length === 0) {
+    return "";
+  }
+
+  const firstChoice = asRecord(choices[0]);
+  const delta = asRecord(firstChoice?.delta);
+  if (!delta) {
+    return "";
+  }
+
+  return normalizeDeltaContent(delta.content);
+}
+
+export type ImageAsset = {
+  url: string | null;
+  b64Json: string | null;
+};
+
+export function extractImageAssets(payload: unknown): ImageAsset[] {
   const root = asRecord(payload);
   const data = root?.data;
   if (!Array.isArray(data)) {
     return [];
   }
 
-  const urls: string[] = [];
+  const assets: ImageAsset[] = [];
   for (const item of data) {
     const record = asRecord(item);
-    if (typeof record?.url === "string") {
-      urls.push(record.url);
-    }
+    const url = typeof record?.url === "string" ? record.url : null;
+    const b64Json =
+      typeof record?.b64_json === "string" ? record.b64_json : null;
+    assets.push({ url, b64Json });
   }
-  return urls;
+  return assets;
 }
 
 export type VideoState = {

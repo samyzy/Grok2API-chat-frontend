@@ -1,11 +1,15 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 
 type ActiveTab = "chat" | "image" | "video";
 type ChatRole = "user" | "assistant";
+
 type ChatMessage = {
+  id: string;
   role: ChatRole;
   content: string;
 };
@@ -16,14 +20,8 @@ type ModelsResponse = {
   error?: string;
 };
 
-type ChatResponse = {
-  content: string;
-  raw: unknown;
-  error?: string;
-};
-
 type ImageResponse = {
-  urls: string[];
+  items: Array<{ url: string | null; b64Json: string | null }>;
   raw: unknown;
   error?: string;
 };
@@ -45,8 +43,79 @@ type VideoStatusResponse = {
   error?: string;
 };
 
+type StreamEvent =
+  | { type: "delta"; delta: string }
+  | { type: "done"; raw: unknown }
+  | { type: "error"; error: string };
+
+type ImagePreview = {
+  id: string;
+  src: string;
+  kind: "proxy-url" | "b64";
+};
+
+function createId(): string {
+  if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
+    return crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 function toAssetProxy(url: string): string {
   return `/api/assets?url=${encodeURIComponent(url)}`;
+}
+
+function readStreamDataLine(block: string): string | null {
+  const line = block
+    .split("\n")
+    .map((item) => item.trim())
+    .find((item) => item.startsWith("data:"));
+  if (!line) {
+    return null;
+  }
+  return line.slice(5).trim();
+}
+
+function toImagePreviews(
+  items: Array<{ url: string | null; b64Json: string | null }>
+): ImagePreview[] {
+  return items
+    .map((item) => {
+      if (item.b64Json) {
+        return {
+          id: createId(),
+          src: `data:image/png;base64,${item.b64Json}`,
+          kind: "b64" as const
+        };
+      }
+      if (item.url) {
+        return {
+          id: createId(),
+          src: toAssetProxy(item.url),
+          kind: "proxy-url" as const
+        };
+      }
+      return null;
+    })
+    .filter((item): item is ImagePreview => item !== null);
+}
+
+function mapVideoStatus(status: string): {
+  phase: "queued" | "processing" | "done" | "error";
+  progress: number;
+  text: string;
+} {
+  const key = status.toLowerCase();
+  if (["completed", "succeeded", "done", "success", "finished"].includes(key)) {
+    return { phase: "done", progress: 100, text: "视频已生成完成" };
+  }
+  if (["failed", "error", "canceled", "cancelled"].includes(key)) {
+    return { phase: "error", progress: 100, text: "视频任务失败" };
+  }
+  if (["running", "processing", "generating", "in_progress"].includes(key)) {
+    return { phase: "processing", progress: 65, text: "视频正在生成中" };
+  }
+  return { phase: "queued", progress: 30, text: "任务排队中" };
 }
 
 async function apiRequest<T>(path: string, init: RequestInit): Promise<T> {
@@ -63,6 +132,8 @@ async function apiRequest<T>(path: string, init: RequestInit): Promise<T> {
 
 export function Workspace(): JSX.Element {
   const router = useRouter();
+  const chatLogRef = useRef<HTMLDivElement | null>(null);
+
   const [tab, setTab] = useState<ActiveTab>("chat");
 
   const [models, setModels] = useState<string[]>([]);
@@ -83,9 +154,11 @@ export function Workspace(): JSX.Element {
   const [imageCount, setImageCount] = useState(1);
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imageLoading, setImageLoading] = useState(false);
-  const [imageUrls, setImageUrls] = useState<string[]>([]);
+  const [imagePreviews, setImagePreviews] = useState<ImagePreview[]>([]);
   const [imageRaw, setImageRaw] = useState<unknown>(null);
   const [imageError, setImageError] = useState<string | null>(null);
+  const [imageStatusText, setImageStatusText] = useState("等待提交图像任务");
+  const [imageProgress, setImageProgress] = useState(0);
 
   const [videoPrompt, setVideoPrompt] = useState("");
   const [videoModel, setVideoModel] = useState("grok-imagine-video");
@@ -101,6 +174,8 @@ export function Workspace(): JSX.Element {
   const [videoFailed, setVideoFailed] = useState(false);
   const [videoRaw, setVideoRaw] = useState<unknown>(null);
   const [videoError, setVideoError] = useState<string | null>(null);
+  const [videoStatusText, setVideoStatusText] = useState("等待创建视频任务");
+  const [videoProgress, setVideoProgress] = useState(0);
 
   const chatModelOptions = useMemo(
     () =>
@@ -143,7 +218,7 @@ export function Workspace(): JSX.Element {
         setModels(data.models);
       } catch (error) {
         setModelsError(
-          error instanceof Error ? error.message : "加载模型列表失败。"
+          error instanceof Error ? error.message : "Failed to load models."
         );
       } finally {
         setModelsLoading(false);
@@ -181,6 +256,13 @@ export function Workspace(): JSX.Element {
   }, [videoModelOptions, videoModel]);
 
   useEffect(() => {
+    if (!chatLogRef.current) {
+      return;
+    }
+    chatLogRef.current.scrollTop = chatLogRef.current.scrollHeight;
+  }, [chatMessages]);
+
+  useEffect(() => {
     if (!videoTaskId || videoDone || videoFailed) {
       return;
     }
@@ -196,18 +278,25 @@ export function Workspace(): JSX.Element {
           if (cancelled) {
             return;
           }
+
           setVideoStatus(status.status);
           setVideoDone(status.done);
           setVideoFailed(status.failed);
           setVideoRaw(status.raw);
+
+          const mapped = mapVideoStatus(status.status);
+          setVideoStatusText(mapped.text);
+          setVideoProgress(mapped.progress);
         } catch (error) {
           if (cancelled) {
             return;
           }
           setVideoError(
-            error instanceof Error ? error.message : "查询视频任务状态失败。"
+            error instanceof Error ? error.message : "Failed to poll video status."
           );
           setVideoFailed(true);
+          setVideoStatusText("视频轮询异常");
+          setVideoProgress(100);
         }
       })();
     }, 3000);
@@ -232,36 +321,102 @@ export function Workspace(): JSX.Element {
     }
 
     setChatSending(true);
-    const nextMessages: ChatMessage[] = [...chatMessages, { role: "user", content }];
-    setChatMessages(nextMessages);
+    setChatRaw(null);
+    const userMessage: ChatMessage = { id: createId(), role: "user", content };
+    const assistantMessageId = createId();
+    const assistantPlaceholder: ChatMessage = {
+      id: assistantMessageId,
+      role: "assistant",
+      content: ""
+    };
+    const requestMessages = [...chatMessages, userMessage];
+
+    setChatMessages((current) => [...current, userMessage, assistantPlaceholder]);
     setChatInput("");
 
     try {
-      const payload = {
-        model: chatModel,
-        messages: nextMessages.map((message) => ({
-          role: message.role,
-          content: message.content
-        }))
-      };
-      const data = await apiRequest<ChatResponse>("/api/chat", {
+      const response = await fetch("/api/chat/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
+        body: JSON.stringify({
+          model: chatModel,
+          messages: requestMessages.map((message) => ({
+            role: message.role,
+            content: message.content
+          }))
+        })
       });
 
-      setChatMessages((current) => [
-        ...current,
-        { role: "assistant", content: data.content || "(空响应)" }
-      ]);
-      setChatRaw(data.raw);
+      if (!response.ok) {
+        const payload = (await response.json()) as { error?: string };
+        throw new Error(payload.error ?? `Request failed: ${response.status}`);
+      }
+
+      if (!response.body) {
+        throw new Error("Stream body is empty.");
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let doneReceived = false;
+
+      while (!doneReceived) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+
+        buffer += decoder.decode(value, { stream: true });
+        let splitIndex = buffer.indexOf("\n\n");
+
+        while (splitIndex !== -1) {
+          const block = buffer.slice(0, splitIndex).trim();
+          buffer = buffer.slice(splitIndex + 2);
+          splitIndex = buffer.indexOf("\n\n");
+
+          if (!block) {
+            continue;
+          }
+
+          const dataLine = readStreamDataLine(block);
+          if (!dataLine) {
+            continue;
+          }
+
+          const streamEvent = JSON.parse(dataLine) as StreamEvent;
+          if (streamEvent.type === "delta") {
+            setChatMessages((current) =>
+              current.map((message) =>
+                message.id === assistantMessageId
+                  ? { ...message, content: message.content + streamEvent.delta }
+                  : message
+              )
+            );
+            continue;
+          }
+
+          if (streamEvent.type === "done") {
+            setChatRaw(streamEvent.raw);
+            doneReceived = true;
+            break;
+          }
+
+          if (streamEvent.type === "error") {
+            throw new Error(streamEvent.error);
+          }
+        }
+      }
     } catch (error) {
       const message =
-        error instanceof Error ? error.message : "发送对话请求失败。";
-      setChatMessages((current) => [
-        ...current,
-        { role: "assistant", content: `请求失败：${message}` }
-      ]);
+        error instanceof Error ? error.message : "Failed to send chat request.";
+      setChatMessages((current) =>
+        current.map((item) =>
+          item.id === assistantMessageId
+            ? { ...item, content: `请求失败: ${message}` }
+            : item
+        )
+      );
     } finally {
       setChatSending(false);
     }
@@ -273,7 +428,10 @@ export function Workspace(): JSX.Element {
     event.preventDefault();
     setImageError(null);
     setImageLoading(true);
-    setImageUrls([]);
+    setImagePreviews([]);
+    setImageRaw(null);
+    setImageStatusText("任务已提交，等待图像结果");
+    setImageProgress(35);
 
     try {
       if (imageMode === "generate") {
@@ -285,14 +443,14 @@ export function Workspace(): JSX.Element {
             prompt: imagePrompt,
             n: imageCount,
             size: imageSize,
-            response_format: "url"
+            response_format: "b64_json"
           })
         });
-        setImageUrls(data.urls.map(toAssetProxy));
         setImageRaw(data.raw);
+        setImagePreviews(toImagePreviews(data.items));
       } else {
         if (!imageFile) {
-          throw new Error("请选择要编辑的图片文件。");
+          throw new Error("Please select an image for editing.");
         }
 
         const formData = new FormData();
@@ -300,18 +458,23 @@ export function Workspace(): JSX.Element {
         formData.set("prompt", imagePrompt);
         formData.set("n", String(Math.min(imageCount, 2)));
         formData.set("size", "1024x1024");
-        formData.set("response_format", "url");
+        formData.set("response_format", "b64_json");
         formData.append("image[]", imageFile);
 
         const data = await apiRequest<ImageResponse>("/api/images/edits", {
           method: "POST",
           body: formData
         });
-        setImageUrls(data.urls.map(toAssetProxy));
         setImageRaw(data.raw);
+        setImagePreviews(toImagePreviews(data.items));
       }
+
+      setImageStatusText("图像生成完成");
+      setImageProgress(100);
     } catch (error) {
-      setImageError(error instanceof Error ? error.message : "图像请求失败。");
+      setImageError(error instanceof Error ? error.message : "Image request failed.");
+      setImageStatusText("图像任务失败");
+      setImageProgress(100);
     } finally {
       setImageLoading(false);
     }
@@ -327,6 +490,8 @@ export function Workspace(): JSX.Element {
     setVideoFailed(false);
     setVideoTaskId("");
     setVideoRaw(null);
+    setVideoProgress(10);
+    setVideoStatusText("正在创建视频任务");
 
     try {
       const formData = new FormData();
@@ -346,15 +511,21 @@ export function Workspace(): JSX.Element {
       });
 
       if (!created.videoId) {
-        throw new Error("后端未返回 video_id。");
+        throw new Error("Backend did not return a video ID.");
       }
 
       setVideoTaskId(created.videoId);
       setVideoStatus(created.status || "pending");
       setVideoRaw(created.raw);
+
+      const mapped = mapVideoStatus(created.status || "pending");
+      setVideoStatusText(mapped.text);
+      setVideoProgress(mapped.progress);
     } catch (error) {
-      setVideoError(error instanceof Error ? error.message : "视频任务创建失败。");
+      setVideoError(error instanceof Error ? error.message : "Video task failed.");
       setVideoFailed(true);
+      setVideoStatusText("视频任务创建失败");
+      setVideoProgress(100);
     } finally {
       setVideoLoading(false);
     }
@@ -362,9 +533,6 @@ export function Workspace(): JSX.Element {
 
   return (
     <main className="workspace-shell">
-      <div className="ambient ambient-one" />
-      <div className="ambient ambient-two" />
-
       <header className="topbar">
         <div>
           <p className="eyebrow">Secure Console</p>
@@ -405,10 +573,11 @@ export function Workspace(): JSX.Element {
       {tab === "chat" ? (
         <section className="panel">
           <div className="panel-head">
-            <h2>Chat Completions</h2>
-            <label>
+            <h2>Chat Completions (Streaming)</h2>
+            <label className="field">
               模型
               <select
+                className="pretty-select"
                 value={chatModel}
                 onChange={(event) => setChatModel(event.target.value)}
               >
@@ -421,21 +590,26 @@ export function Workspace(): JSX.Element {
             </label>
           </div>
 
-          <div className="chat-log">
+          <div ref={chatLogRef} className="chat-log">
             {chatMessages.length === 0 ? (
               <p className="status-text">
-                还没有消息。输入后会调用 `/v1/chat/completions`。
+                还没有消息。发送后会通过流式接口逐段输出。
               </p>
             ) : null}
-            {chatMessages.map((message, index) => (
-              <article
-                key={`${message.role}-${index}`}
-                className={`bubble ${message.role}`}
-              >
+            {chatMessages.map((message) => (
+              <article key={message.id} className={`bubble ${message.role}`}>
                 <p className="bubble-role">
                   {message.role === "user" ? "你" : "助手"}
                 </p>
-                <p>{message.content}</p>
+                {message.role === "assistant" ? (
+                  <div className="md-content">
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                      {message.content || "…"}
+                    </ReactMarkdown>
+                  </div>
+                ) : (
+                  <p className="plain-text">{message.content}</p>
+                )}
               </article>
             ))}
           </div>
@@ -444,18 +618,18 @@ export function Workspace(): JSX.Element {
             <textarea
               value={chatInput}
               onChange={(event) => setChatInput(event.target.value)}
-              placeholder="输入对话内容"
+              placeholder="输入对话内容，支持多轮上下文"
               rows={4}
               required
             />
             <button disabled={chatSending} type="submit">
-              {chatSending ? "发送中..." : "发送"}
+              {chatSending ? "流式生成中..." : "发送"}
             </button>
           </form>
 
           <details className="raw-panel">
             <summary>查看原始响应</summary>
-            <pre>{JSON.stringify(chatRaw, null, 2)}</pre>
+            <pre className="raw-scroll">{JSON.stringify(chatRaw, null, 2)}</pre>
           </details>
         </section>
       ) : null}
@@ -482,8 +656,18 @@ export function Workspace(): JSX.Element {
             </div>
           </div>
 
+          <div className="progress-box" aria-live="polite">
+            <div className="progress-head">
+              <span>图像状态</span>
+              <strong>{imageStatusText}</strong>
+            </div>
+            <div className="progress-track">
+              <div style={{ width: `${imageProgress}%` }} className="progress-bar" />
+            </div>
+          </div>
+
           <form className="grid-form" onSubmit={handleImageSubmit}>
-            <label>
+            <label className="field">
               提示词
               <textarea
                 value={imagePrompt}
@@ -492,9 +676,10 @@ export function Workspace(): JSX.Element {
                 required
               />
             </label>
-            <label>
+            <label className="field">
               模型
               <select
+                className="pretty-select"
                 value={imageMode === "generate" ? imageModel : imageEditModel}
                 onChange={(event) =>
                   imageMode === "generate"
@@ -512,7 +697,7 @@ export function Workspace(): JSX.Element {
                 ))}
               </select>
             </label>
-            <label>
+            <label className="field">
               数量
               <input
                 type="number"
@@ -522,9 +707,10 @@ export function Workspace(): JSX.Element {
                 onChange={(event) => setImageCount(Number(event.target.value))}
               />
             </label>
-            <label>
+            <label className="field">
               尺寸
               <select
+                className="pretty-select"
                 value={imageSize}
                 onChange={(event) => setImageSize(event.target.value)}
                 disabled={imageMode === "edit"}
@@ -537,7 +723,7 @@ export function Workspace(): JSX.Element {
               </select>
             </label>
             {imageMode === "edit" ? (
-              <label>
+              <label className="field">
                 参考图
                 <input
                   type="file"
@@ -562,11 +748,14 @@ export function Workspace(): JSX.Element {
 
           {imageError ? <p className="error-text">{imageError}</p> : null}
           <div className="media-grid">
-            {imageUrls.map((url) => (
-              <figure key={url} className="media-card">
+            {imagePreviews.map((item) => (
+              <figure key={item.id} className="media-card">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={url} alt="Generated result" loading="lazy" />
-                <a href={url} target="_blank" rel="noreferrer">
+                <img src={item.src} alt="Generated result" loading="lazy" />
+                <p className="status-text">
+                  {item.kind === "b64" ? "来源: b64_json" : "来源: URL 代理"}
+                </p>
+                <a href={item.src} target="_blank" rel="noreferrer">
                   新窗口打开
                 </a>
               </figure>
@@ -575,7 +764,7 @@ export function Workspace(): JSX.Element {
 
           <details className="raw-panel">
             <summary>查看原始响应</summary>
-            <pre>{JSON.stringify(imageRaw, null, 2)}</pre>
+            <pre className="raw-scroll">{JSON.stringify(imageRaw, null, 2)}</pre>
           </details>
         </section>
       ) : null}
@@ -584,11 +773,21 @@ export function Workspace(): JSX.Element {
         <section className="panel">
           <div className="panel-head">
             <h2>Videos API</h2>
-            <p className="status-text">创建后自动轮询 `/v1/videos/{`{id}`}`。</p>
+            <p className="status-text">创建后自动轮询任务状态并在完成后播放。</p>
+          </div>
+
+          <div className="progress-box" aria-live="polite">
+            <div className="progress-head">
+              <span>视频状态</span>
+              <strong>{videoStatusText}</strong>
+            </div>
+            <div className="progress-track">
+              <div style={{ width: `${videoProgress}%` }} className="progress-bar" />
+            </div>
           </div>
 
           <form className="grid-form" onSubmit={handleVideoSubmit}>
-            <label>
+            <label className="field">
               提示词
               <textarea
                 value={videoPrompt}
@@ -597,9 +796,10 @@ export function Workspace(): JSX.Element {
                 required
               />
             </label>
-            <label>
+            <label className="field">
               模型
               <select
+                className="pretty-select"
                 value={videoModel}
                 onChange={(event) => setVideoModel(event.target.value)}
               >
@@ -610,9 +810,10 @@ export function Workspace(): JSX.Element {
                 ))}
               </select>
             </label>
-            <label>
+            <label className="field">
               时长
               <select
+                className="pretty-select"
                 value={videoSeconds}
                 onChange={(event) => setVideoSeconds(event.target.value)}
               >
@@ -623,9 +824,10 @@ export function Workspace(): JSX.Element {
                 <option value="20">20 秒</option>
               </select>
             </label>
-            <label>
+            <label className="field">
               尺寸
               <select
+                className="pretty-select"
                 value={videoSize}
                 onChange={(event) => setVideoSize(event.target.value)}
               >
@@ -636,9 +838,10 @@ export function Workspace(): JSX.Element {
                 <option value="1792x1024">1792x1024</option>
               </select>
             </label>
-            <label>
+            <label className="field">
               分辨率
               <select
+                className="pretty-select"
                 value={videoResolution}
                 onChange={(event) => setVideoResolution(event.target.value)}
               >
@@ -646,9 +849,10 @@ export function Workspace(): JSX.Element {
                 <option value="720p">720p</option>
               </select>
             </label>
-            <label>
+            <label className="field">
               预设
               <select
+                className="pretty-select"
                 value={videoPreset}
                 onChange={(event) => setVideoPreset(event.target.value)}
               >
@@ -658,7 +862,7 @@ export function Workspace(): JSX.Element {
                 <option value="custom">custom</option>
               </select>
             </label>
-            <label>
+            <label className="field">
               参考图（可选）
               <input
                 type="file"
@@ -688,7 +892,7 @@ export function Workspace(): JSX.Element {
 
           <details className="raw-panel">
             <summary>查看原始响应</summary>
-            <pre>{JSON.stringify(videoRaw, null, 2)}</pre>
+            <pre className="raw-scroll">{JSON.stringify(videoRaw, null, 2)}</pre>
           </details>
         </section>
       ) : null}
