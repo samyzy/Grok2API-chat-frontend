@@ -4,6 +4,7 @@ import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import mediumZoom from "medium-zoom";
 
 type ActiveTab = "chat" | "image" | "video";
 type ChatRole = "user" | "assistant";
@@ -276,6 +277,7 @@ async function apiRequest<T>(path: string, init: RequestInit): Promise<T> {
 export function Workspace(): JSX.Element {
   const router = useRouter();
   const chatLogRef = useRef<HTMLDivElement | null>(null);
+  const imageZoomRef = useRef<ReturnType<typeof mediumZoom> | null>(null);
 
   const [tab, setTab] = useState<ActiveTab>("chat");
 
@@ -442,6 +444,34 @@ export function Workspace(): JSX.Element {
     }
     chatLogRef.current.scrollTop = chatLogRef.current.scrollHeight;
   }, [chatMessages]);
+
+  useEffect(() => {
+    if (tab !== "image" || imagePreviews.length === 0) {
+      return;
+    }
+
+    if (!imageZoomRef.current) {
+      imageZoomRef.current = mediumZoom(".zoomable-image", {
+        margin: 28,
+        background: "rgba(15, 17, 21, 0.88)"
+      });
+    } else {
+      imageZoomRef.current.detach();
+      imageZoomRef.current.attach(".zoomable-image");
+    }
+
+    return () => {
+      imageZoomRef.current?.close();
+    };
+  }, [tab, imagePreviews]);
+
+  useEffect(
+    () => () => {
+      imageZoomRef.current?.detach();
+      imageZoomRef.current = null;
+    },
+    []
+  );
 
   useEffect(() => {
     if (!videoTaskId || videoDone || videoFailed) {
@@ -931,7 +961,12 @@ export function Workspace(): JSX.Element {
             {imagePreviews.map((item) => (
               <figure key={item.id} className="media-card">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={item.src} alt="Generated result" loading="lazy" />
+                <img
+                  className="zoomable-image"
+                  src={item.src}
+                  alt="Generated result"
+                  loading="lazy"
+                />
                 <p className="status-text">
                   {item.kind === "b64" ? "来源: b64_json" : "来源: URL 代理"}
                 </p>

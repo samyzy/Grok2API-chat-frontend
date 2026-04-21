@@ -474,6 +474,10 @@ button:disabled {
   border: 1px solid var(--line);
 }
 
+.zoomable-image {
+  cursor: zoom-in;
+}
+
 .media-card a {
   color: var(--text-soft);
   text-decoration: none;
