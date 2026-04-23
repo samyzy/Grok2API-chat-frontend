@@ -19,3 +19,6 @@ pnpm-debug.log*
 # misc
 .DS_Store
 Thumbs.db
+
+# Claude Code
+.claude/
