@@ -609,7 +609,15 @@ button:disabled {
   white-space: pre;
 }
 
-@media (max-width: 720px) {
+	.progress-percent {
+	  font-size: 0.82rem;
+	  font-weight: 400;
+	  opacity: 0.75;
+	  color: var(--text-soft);
+	  margin-left: 6px;
+	}
+
+	@media (max-width: 720px) {
   .topbar {
     align-items: start;
     flex-direction: column;

@@ -686,7 +686,7 @@ export function Workspace(): JSX.Element {
         setImagePreviews(toImagePreviews(data.items));
       }
 
-      setImageStatusText(imageMode === "generate" ? "图像生成完成" : "图像编辑完成");
+      setImageStatusText(imageMode === "generate" ? "🖼️ 图像生成完成" : "图像编辑完成");
       setImageProgress(100);
     } catch (error) {
       setImageError(error instanceof Error ? error.message : "图像请求失败，请稍后重试。");
@@ -769,21 +769,21 @@ export function Workspace(): JSX.Element {
           onClick={() => setTab("chat")}
           type="button"
         >
-          对话测试
+          	          	          💬 对话测试
         </button>
         <button
           className={tab === "image" ? "tab active" : "tab"}
           onClick={() => setTab("image")}
           type="button"
         >
-          图像生成
+          🖼️ 图像生成
         </button>
         <button
           className={tab === "video" ? "tab active" : "tab"}
           onClick={() => setTab("video")}
           type="button"
         >
-          视频生成
+          🎬 视频生成
         </button>
       </nav>
 
@@ -829,7 +829,7 @@ export function Workspace(): JSX.Element {
             <textarea
               value={chatInput}
               onChange={(event) => setChatInput(event.target.value)}
-              placeholder="输入问题或指令，支持多轮上下文"
+              placeholder="输入问题或指令，支持多轮上下文 (Ctrl/Cmd+Enter 发送)"
               rows={4}
               required
             />
@@ -848,7 +848,7 @@ export function Workspace(): JSX.Element {
       {tab === "image" ? (
         <section className="panel">
           <div className="panel-head">
-            <h2>图像生成与编辑</h2>
+            <h2>🖼️ 图像生成与编辑</h2>
             <div className="segmented">
               <button
                 className={imageMode === "generate" ? "mini active" : "mini"}
@@ -870,7 +870,7 @@ export function Workspace(): JSX.Element {
           <div className="progress-box" aria-live="polite">
             <div className="progress-head">
               <span>图像状态</span>
-              <strong>{imageStatusText}</strong>
+              <strong>{imageStatusText} <span className="progress-percent">({Math.round(imageProgress)}%)</span></strong>
             </div>
             <div className="progress-track">
               <div style={{ width: `${imageProgress}%` }} className="progress-bar" />
@@ -1016,14 +1016,14 @@ export function Workspace(): JSX.Element {
       {tab === "video" ? (
         <section className="panel">
           <div className="panel-head">
-            <h2>视频生成任务</h2>
+            <h2>🎬 视频生成任务</h2>
             <p className="status-text">提交后会自动轮询状态，并在完成后直接播放。</p>
           </div>
 
           <div className="progress-box" aria-live="polite">
             <div className="progress-head">
               <span>视频状态</span>
-              <strong>{videoStatusText}</strong>
+              <strong>{videoStatusText} <span className="progress-percent">({Math.round(videoProgress)}%)</span></strong>
             </div>
             <div className="progress-track">
               <div style={{ width: `${videoProgress}%` }} className="progress-bar" />
